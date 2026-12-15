@@ -1,0 +1,5 @@
+# Installers are attached to releases, never committed.
+*.exe
+*.dmg
+*.zip
+*.nupkg
