@@ -1,0 +1,118 @@
+# Builds the Windows installer of Ploy and proves it on the runner's desktop (install, start, update, uninstall), then
+# attaches only the installer files to a DRAFT release of this repository. Nothing is published by this workflow.
+#
+# The source lives in a private repository and is read with a read-only token kept as the secret PLOY_SOURCE_TOKEN. This
+# repository is public, so standard runners cost nothing, and therefore:
+#   - the only trigger is a manual run, from the main branch, by the repository owner; never a pull request;
+#   - every action is pinned to a commit;
+#   - the build output goes to a file, and a failure prints only the lines that contain "error", never source code;
+#   - the source is not uploaded anywhere, and the token is not kept in the checkout.
+name: Build Windows installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or tag of the private Windows repository"
+        required: true
+        default: main
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    runs-on: windows-2022
+    timeout-minutes: 75
+    env:
+      PloyUpdateFeedUrl: https://github.com/realbrunoramos/ploy-releases/releases/latest/download/
+    steps:
+      - name: The source token exists
+        shell: pwsh
+        env:
+          SOURCE_TOKEN: ${{ secrets.PLOY_SOURCE_TOKEN }}
+        run: |
+          if (-not $env:SOURCE_TOKEN) { throw "The secret PLOY_SOURCE_TOKEN is not set in this repository (Settings, Secrets and variables, Actions)." }
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: realbrunoramos/ploy-windows
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.PLOY_SOURCE_TOKEN }}
+          path: src
+          persist-credentials: false
+      - name: Install Swift
+        uses: compnerd/gha-setup-swift@581df1ffa3f3e786ddc73ff37364ee231f9644c5 # v0.3.0
+        with:
+          branch: swift-6.2-release
+          tag: 6.2-RELEASE
+      - name: Visual Studio environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: x64
+      - name: Install SQLite
+        run: |
+          vcpkg install "sqlite3[fts5]:x64-windows"
+          echo "SQLITE=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows" >> $env:GITHUB_ENV
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: src/global.json
+      - name: The version
+        shell: pwsh
+        working-directory: src
+        run: |
+          . ./scripts/release-notes.ps1
+          $version = Get-PloyVersion core/project.yml
+          "PloyVersion=$version" >> $env:GITHUB_ENV
+          Write-Host "Ploy $version"
+      - name: Build the layout
+        shell: pwsh
+        working-directory: src
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP "build.log"
+          try { & ./scripts/build.ps1 -Arch x64 *> $log }
+          catch {
+            Write-Host $_.Exception.Message
+            Select-String -Path $log -Pattern "error" | Select-Object -Last 30 | ForEach-Object { $_.Line }
+            exit 1
+          }
+          Write-Host "The layout was built."
+      - name: Package the installer
+        shell: pwsh
+        working-directory: src
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP "package.log"
+          try { & ./scripts/package.ps1 -AllowMissingNotes *> $log }
+          catch {
+            Write-Host $_.Exception.Message
+            Select-String -Path $log -Pattern "error" | Select-Object -Last 30 | ForEach-Object { $_.Line }
+            exit 1
+          }
+          Get-Content artifacts/release/SHA256SUMS.txt
+      - name: Install, start, update and uninstall on this desktop
+        shell: pwsh
+        working-directory: src
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP "check.log"
+          try { & ./scripts/release-check.ps1 *> $log }
+          catch {
+            Write-Host $_.Exception.Message
+            Select-String -Path $log -Pattern "error|fail|FAIL" | Select-Object -Last 40 | ForEach-Object { $_.Line }
+            exit 1
+          }
+          Get-Content $log | Where-Object { $_ -notmatch "^[A-Za-z0-9+/=]{200,}$" } | Select-Object -Last 25
+      - name: Attach the installer files to a draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v$env:PloyVersion"
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --repo $env:GITHUB_REPOSITORY --draft --title "Ploy $env:PloyVersion" --notes "Preview build, not yet published."
+            if ($LASTEXITCODE -ne 0) { throw "The draft release was not created." }
+          }
+          $files = Get-ChildItem src/artifacts/release -File | Where-Object { $_.Name -match '\.(exe|nupkg|json|txt)$' -or $_.Name -like 'RELEASES*' }
+          $files | ForEach-Object { Write-Host ("{0}  {1:N0} bytes" -f $_.Name, $_.Length) }
+          gh release upload $tag $files.FullName --clobber --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw "The files were not attached." }
