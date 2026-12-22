@@ -236,6 +236,7 @@ jobs:
             } elseif ($run.ExitCode -ne 0) { $failed = $true }
             Write-Host "== $suite, exit code $($run.ExitCode)"
             Select-String -Path $log, $err -Pattern "Test run with" | ForEach-Object { $_.Line }
+            Select-String -Path $log, $err -Pattern "CHECK FAILED" | Select-Object -First 4 | ForEach-Object { $_.Line }
             Select-String -Path $log, $err -Pattern "recorded an issue" -Context 0, 1 | Select-Object -First 60 | ForEach-Object {
               ($_.Line -replace "Expectation failed: .*", "Expectation failed") + "  " + ($_.Context.PostContext -join " ").Trim()
             }
