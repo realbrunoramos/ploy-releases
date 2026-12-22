@@ -77,6 +77,23 @@ jobs:
             exit 1
           }
           Write-Host "The layout was built."
+      - name: Test the app and the client against the built core
+        shell: pwsh
+        working-directory: src
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP "tests.log"
+          $env:PLOY_BINARY = "$pwd\artifacts\Ploy\core\ploy.exe"
+          # Here the core must be found: the tests against it fail instead of skipping.
+          $env:PLOY_REQUIRE_CORE = "1"
+          dotnet test --logger "console;verbosity=normal" *> $log
+          $code = $LASTEXITCODE
+          Select-String -Path $log -Pattern "^\s*(Passed!|Failed!|Total tests|Passed:|Failed:|Skipped:)|Test Run" | ForEach-Object { $_.Line.Trim() }
+          if ($code -ne 0) {
+            # The names of the tests that failed and what they said, never the lines of code around them.
+            Select-String -Path $log -Pattern "^\s*Failed \S|error (CS|MSB|AVLN)\d+" | Select-Object -First 40 | ForEach-Object { $_.Line.Trim() }
+            Select-String -Path $log -Pattern "Error Message:" -Context 0,4 | Select-Object -First 25 | ForEach-Object { ($_.Context.PostContext -join " ").Trim() }
+            exit 1
+          }
       - name: Package the installer
         shell: pwsh
         working-directory: src
