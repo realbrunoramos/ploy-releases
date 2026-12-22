@@ -133,3 +133,77 @@ jobs:
           $files | ForEach-Object { Write-Host ("{0}  {1:N0} bytes" -f $_.Name, $_.Length) }
           gh release upload $tag $files.FullName --clobber --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { throw "The files were not attached." }
+
+  # The core's own tests on Windows, beside the installer: the project studio, the checks, the Windows adapter and the core
+  # underneath. It publishes nothing. A failure shows the test's name and what it saw, not the code.
+  core-tests:
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    runs-on: windows-2022
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: realbrunoramos/ploy-windows
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.PLOY_SOURCE_TOKEN }}
+          path: src
+          persist-credentials: false
+      - name: Install Swift
+        uses: compnerd/gha-setup-swift@581df1ffa3f3e786ddc73ff37364ee231f9644c5 # v0.3.0
+        with:
+          branch: swift-6.2-release
+          tag: 6.2-RELEASE
+      - name: Visual Studio environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: x64
+      - name: Install SQLite
+        run: |
+          vcpkg install "sqlite3[fts5]:x64-windows"
+          echo "SQLITE=$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows" >> $env:GITHUB_ENV
+      - name: Build the core and its tests
+        shell: pwsh
+        working-directory: src/core
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP "build-tests.log"
+          $env:LIB = "$env:SQLITE\lib;$env:LIB"
+          swift build --build-tests -Xcc "-I$env:SQLITE\include" *> $log
+          if ($LASTEXITCODE -ne 0) {
+            Select-String -Path $log -Pattern "error:" | Select-Object -First 40 | ForEach-Object { $_.Line }
+            exit 1
+          }
+      - name: Test the core
+        shell: pwsh
+        working-directory: src/core
+        timeout-minutes: 35
+        run: |
+          $env:PATH = "$env:SQLITE\bin;$env:PATH"
+          $tests = Get-ChildItem .build -Recurse -File -Filter "PloyKitPackageTests.xctest" | Select-Object -First 1
+          if (-not $tests) { throw "The test program was not found" }
+          # A Windows program named .xctest, which PowerShell will not start: a copy named .exe is run.
+          $program = Join-Path $tests.DirectoryName "PloyKitPackageTests.exe"
+          Copy-Item $tests.FullName $program -Force
+          $failed = $false
+          foreach ($suite in "PloyStudioTests", "PloyChecksTests", "PloyWindowsTests", "PloyCoreTests") {
+            $log = Join-Path $env:RUNNER_TEMP "$suite.log"
+            $err = Join-Path $env:RUNNER_TEMP "$suite.err"
+            $run = Start-Process $program -ArgumentList "--testing-library", "swift-testing", "--verbose", "--filter", $suite -RedirectStandardOutput $log -RedirectStandardError $err -PassThru -NoNewWindow
+            $null = $run.Handle
+            if (-not $run.WaitForExit(480000)) {
+              $run.Kill($true)
+              Write-Host "$suite did not end. Started and never finished:"
+              $text = (Get-Content $log, $err -Raw) -join "`n"
+              $started = [regex]::Matches($text, "Test (\w+)\(\) started") | ForEach-Object { $_.Groups[1].Value }
+              $ended = [regex]::Matches($text, "Test (\w+)\(\) (passed|failed|skipped)") | ForEach-Object { $_.Groups[1].Value }
+              $started | Where-Object { $_ -notin $ended } | ForEach-Object { Write-Host "  $_" }
+              $failed = $true
+            } elseif ($run.ExitCode -ne 0) { $failed = $true }
+            Write-Host "== $suite"
+            Select-String -Path $log, $err -Pattern "Test run with" | ForEach-Object { $_.Line }
+            Select-String -Path $log, $err -Pattern "recorded an issue" -Context 0, 1 | Select-Object -First 60 | ForEach-Object {
+              ($_.Line -replace "Expectation failed: .*", "Expectation failed") + "  " + ($_.Context.PostContext -join " ").Trim()
+            }
+          }
+          if ($failed) { exit 1 }
