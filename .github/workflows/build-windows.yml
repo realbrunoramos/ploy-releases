@@ -219,6 +219,11 @@ jobs:
           $libraries = Get-ChildItem $platform -Recurse -File -Include "Testing.dll", "XCTest.dll" -ErrorAction SilentlyContinue | Where-Object { $_.DirectoryName -match "bin64$|bin$" }
           Write-Host "Testing libraries: $($libraries.Count)"
           foreach ($folder in $libraries.DirectoryName | Sort-Object -Unique) { $env:PATH = "$folder;$env:PATH" }
+          # cmd, which npm uses, reads no PATH over 8191 characters, and npm adds a folder for each level of the project:
+          # the tests get the folders they use, each one once.
+          Write-Host "PATH: $($env:PATH.Length) characters"
+          $env:PATH = ($env:PATH -split ";" | Where-Object { $_ -match "Swift|swift|node|\\Git\\|^C:\\Windows|vcpkg|Python" } | Select-Object -Unique) -join ";"
+          Write-Host "PATH for the tests: $($env:PATH.Length) characters, node at $((Get-Command node).Source)"
           $failed = $false
           foreach ($suite in "PloyStudioTests", "PloyChecksTests", "PloyWindowsTests", "PloyCoreTests") {
             $log = Join-Path $env:RUNNER_TEMP "$suite.log"
