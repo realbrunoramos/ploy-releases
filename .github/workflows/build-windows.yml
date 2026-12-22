@@ -222,7 +222,8 @@ jobs:
           # cmd, which npm uses, reads no PATH over 8191 characters, and npm adds a folder for each level of the project:
           # the tests get the folders they use, each one once.
           Write-Host "PATH: $($env:PATH.Length) characters"
-          $env:PATH = ($env:PATH -split ";" | Where-Object { $_ -match "Swift|swift|node|\\Git\\|^C:\\Windows|vcpkg|Python" } | Select-Object -Unique) -join ";"
+          $used = "make", "sh", "node", "python3" | ForEach-Object { (Get-Command $_ -ErrorAction SilentlyContinue).Source } | Where-Object { $_ } | Split-Path
+          $env:PATH = (@($env:PATH -split ";" | Where-Object { $_ -match "Swift|swift|\\Git\\|^C:\\Windows|vcpkg|Python" }) + $used | Select-Object -Unique) -join ";"
           Write-Host "PATH for the tests: $($env:PATH.Length) characters, node at $((Get-Command node).Source)"
           $failed = $false
           foreach ($suite in "PloyStudioTests", "PloyChecksTests", "PloyWindowsTests", "PloyCoreTests") {
