@@ -94,6 +94,29 @@ jobs:
             Select-String -Path $log -Pattern "Error Message:" -Context 0,4 | Select-Object -First 25 | ForEach-Object { ($_.Context.PostContext -join " ").Trim() }
             exit 1
           }
+      - name: The app from end to end on this desktop
+        shell: pwsh
+        working-directory: src
+        timeout-minutes: 12
+        run: |
+          # The real window, WebView2 and the built core; only the AI is a page of ours. Its lines say what was proved.
+          $env:PLOY_BINARY = "$pwd\artifacts\Ploy\core\ploy.exe"
+          $log = Join-Path $env:RUNNER_TEMP "rehearsal.log"
+          dotnet build tests/Ploy.Rehearsal -v q --nologo *> $log
+          if ($LASTEXITCODE -ne 0) { Select-String -Path $log -Pattern "error" | Select-Object -First 20 | ForEach-Object { $_.Line }; exit 1 }
+          $program = Get-ChildItem tests/Ploy.Rehearsal/bin -Recurse -Filter "Ploy.Rehearsal.exe" | Select-Object -First 1
+          $err = Join-Path $env:RUNNER_TEMP "rehearsal.err"
+          $run = Start-Process $program.FullName -RedirectStandardOutput $log -RedirectStandardError $err -PassThru -NoNewWindow
+          $null = $run.Handle
+          $ended = $run.WaitForExit(540000)
+          if (-not $ended) { $run.Kill($true) }
+          Get-Content $log -Encoding utf8 | Select-Object -First 80 | ForEach-Object { $_.Substring(0, [Math]::Min($_.Length, 400)) }
+          Get-Content $err -Encoding utf8 | Select-Object -First 15
+          if (-not $ended) { throw "The rehearsal did not end." }
+          if ($run.ExitCode -ne 0) { throw "The rehearsal failed." }
+      - name: A computer that never had Ploy
+        shell: pwsh
+        run: |
           # What the tests left in the data folder: the install check starts from a computer that never had Ploy.
           $data = Join-Path $env:LOCALAPPDATA "Ploy"
           if (Test-Path $data) {
