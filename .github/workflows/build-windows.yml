@@ -94,6 +94,12 @@ jobs:
             Select-String -Path $log -Pattern "Error Message:" -Context 0,4 | Select-Object -First 25 | ForEach-Object { ($_.Context.PostContext -join " ").Trim() }
             exit 1
           }
+          # What the tests left in the data folder: the install check starts from a computer that never had Ploy.
+          $data = Join-Path $env:LOCALAPPDATA "Ploy"
+          if (Test-Path $data) {
+            Write-Host "The tests left: $((Get-ChildItem $data -Name) -join ', ')"
+            Remove-Item $data -Recurse -Force
+          }
       - name: Package the installer
         shell: pwsh
         working-directory: src
@@ -185,6 +191,11 @@ jobs:
           # A Windows program named .xctest, which PowerShell will not start: a copy named .exe is run.
           $program = Join-Path $tests.DirectoryName "PloyKitPackageTests.exe"
           Copy-Item $tests.FullName $program -Force
+          # The testing libraries are beside the platform, not beside the toolchain: `swift test` adds them by itself.
+          $platform = Join-Path (Split-Path (Split-Path $env:SDKROOT)) ".."
+          $libraries = Get-ChildItem $platform -Recurse -File -Include "Testing.dll", "XCTest.dll" -ErrorAction SilentlyContinue | Where-Object { $_.DirectoryName -match "bin64$|bin$" }
+          Write-Host "Testing libraries: $($libraries.Count)"
+          foreach ($folder in $libraries.DirectoryName | Sort-Object -Unique) { $env:PATH = "$folder;$env:PATH" }
           $failed = $false
           foreach ($suite in "PloyStudioTests", "PloyChecksTests", "PloyWindowsTests", "PloyCoreTests") {
             $log = Join-Path $env:RUNNER_TEMP "$suite.log"
@@ -200,7 +211,7 @@ jobs:
               $started | Where-Object { $_ -notin $ended } | ForEach-Object { Write-Host "  $_" }
               $failed = $true
             } elseif ($run.ExitCode -ne 0) { $failed = $true }
-            Write-Host "== $suite"
+            Write-Host "== $suite, exit code $($run.ExitCode)"
             Select-String -Path $log, $err -Pattern "Test run with" | ForEach-Object { $_.Line }
             Select-String -Path $log, $err -Pattern "recorded an issue" -Context 0, 1 | Select-Object -First 60 | ForEach-Object {
               ($_.Line -replace "Expectation failed: .*", "Expectation failed") + "  " + ($_.Context.PostContext -join " ").Trim()
